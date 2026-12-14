@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>QCM — Tirage aléatoire</title>
+<!--
+  ============================================================
+  MINI QCM — MODE D'EMPLOI
+  ============================================================
+  1) VOS QUESTIONS : modifiez la banque ci-dessous (const BANQUE).
+     Question à choix unique : { q: "énoncé", choix: ["a","b","c"], bonne: 0 }
+       "bonne" = index du bon choix (0 = premier choix, 1 = deuxième...).
+     Question à choix multiples (l'élève coche TOUTES les bonnes réponses) :
+       { q: "énoncé", choix: ["a","b","c","d"], bonnes: [0, 2] }
+       "bonnes" = tableau des index des bonnes réponses (2 ou plus possible).
+  2) NOMBRE DE QUESTIONS TIRÉES : const NB_QUESTIONS.
+  3) ENVOI DES SCORES VERS GOOGLE SHEETS :
+     a. Créez une feuille Google Sheets.
+     b. Extensions → Apps Script, collez le script ci-dessous.
+     c. Déployer → Nouveau déploiement → type "Application Web"
+        - Exécuter en tant que : Moi
+        - Accès : Tout le monde
+     d. Copiez l'URL obtenue et collez-la dans CONFIG.URL_SCRIPT.
+  SCRIPT APPS SCRIPT À COLLER :
+  --------------------------------
+  function doPost(e) {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sh = ss.getSheetByName('Résultats') || ss.insertSheet('Résultats');
+    if (sh.getLastRow() === 0) {
+      sh.appendRow(['Horodatage', 'Nom', 'Score', 'Total', 'Détail']);
+    }
+    const d = JSON.parse(e.postData.contents);
+    sh.appendRow([new Date(), d.nom, d.score, d.total, d.detail]);
+    return ContentService.createTextOutput('OK');
+  }
+  --------------------------------
+  Note : sans URL de script configurée, le QCM fonctionne quand même
+  (le score est affiché à l'élève, l'envoi est simplement ignoré).
+  ============================================================
+-->
+<style>
+  :root {
+    font-family: Inter, system-ui, sans-serif;
+    color: #111827;
+    background: #f1f5f9;
+    --accent: #4f46e5;
+    --ok: #16a34a;
+    --ko: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: flex; justify-content: center; padding: 24px 12px; }
+  main { width: 100%; max-width: 640px; }
+  .card {
+    background: #fff; border-radius: 16px; padding: 28px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.08); margin-bottom: 16px;
+  }
+  h1 { font-size: 1.4rem; margin: 0 0 6px; }
+  .sous { color: #64748b; margin: 0 0 20px; font-size: .95rem; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%; padding: 12px; font-size: 1rem;
+    border: 1.5px solid #cbd5e1; border-radius: 10px; margin-bottom: 14px;
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button {
+    background: var(--accent); color: #fff; border: none; border-radius: 10px;
+    padding: 13px 22px; font-size: 1rem; font-weight: 600; cursor: pointer; width: 100%;
+  }
+  button:disabled { background: #94a3b8; cursor: not-allowed; }
+  .progression { font-size: .85rem; color: #64748b; margin-bottom: 8px; }
+  .barre { height: 6px; background: #e2e8f0; border-radius: 3px; margin-bottom: 20px; }
+  .barre > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s; }
+  .question { font-size: 1.1rem; font-weight: 600; margin-bottom: 16px; line-height: 1.4; }
+  .choix { display: flex; flex-direction: column; gap: 10px; }
+  .choix button {
+    background: #f8fafc; color: #111827; border: 1.5px solid #cbd5e1;
+    text-align: left; padding: 13px 16px; font-weight: 500; width: 100%;
+  }
+  .choix button:hover:not(:disabled) { border-color: var(--accent); }
+  .choix button.selectionnee { border-color: var(--accent); background: #eef2ff; }
+  .consigne-multi { font-size: .85rem; color: #64748b; margin: -8px 0 12px; }
+  #btn-valider { margin-top: 14px; }
+  .choix button.bonne { background: #dcfce7; border-color: var(--ok); color: #14532d; }
+  .choix button.mauvaise { background: #fee2e2; border-color: var(--ko); color: #7f1d1d; }
+  .verdict { margin-top: 16px; font-weight: 700; }
+  .verdict.ok { color: var(--ok); }
+  .verdict.ko { color: var(--ko); }
+  .score-final { font-size: 2.2rem; font-weight: 800; color: var(--accent); text-align: center; margin: 10px 0; }
+  .envoi { text-align: center; font-size: .9rem; color: #64748b; margin-top: 10px; }
+  .envoi.err { color: var(--ko); }
+  .cache { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <!-- Écran 1 : accueil -->
+  <section id="ecran-accueil" class="card">
+    <h1 id="titre-qcm">QCM</h1>
+    <p class="sous" id="sous-titre"></p>
+    <label for="champ-nom">Votre nom et prénom</label>
+    <input type="text" id="champ-nom" placeholder="Ex. : Marie Dupont" autocomplete="name" />
+    <button id="btn-demarrer">Commencer le QCM</button>
+  </section>
+
+  <!-- Écran 2 : question -->
+  <section id="ecran-quiz" class="card cache">
+    <p class="progression" id="progression"></p>
+    <div class="barre"><div id="barre-progression"></div></div>
+    <p class="question" id="texte-question"></p>
+    <div class="choix" id="zone-choix"></div>
+    <p class="verdict cache" id="verdict"></p>
+  </section>
+
+  <!-- Écran 3 : résultat -->
+  <section id="ecran-fin" class="card cache">
+    <h1 style="text-align:center">Résultat</h1>
+    <p class="score-final" id="score-final"></p>
+    <p style="text-align:center; color:#64748b" id="message-final"></p>
+    <p class="envoi" id="statut-envoi"></p>
+  </section>
+</main>
+
+<script>
+// ================== À PERSONNALISER ==================
+const CONFIG = {
+  titre: 'QCM Travail en Hauteur - EPI',
+  // Collez ici l'URL de votre Application Web Apps Script (voir le mode d'emploi
+  // en commentaire tout en haut de ce fichier) :
+  URL_SCRIPT: 'https://script.google.com/macros/s/AKfycbwCcucuWatMwJcwUnbdfH43gxN6CMwyFRHilRZ8j0SXUNJP9plnLRz53B0nD8-f_xsX/exec',
+  NB_QUESTIONS: 15,   // nombre de questions tirées à chaque partie
+};
+
+// ====== BANQUE DE QUESTIONS (remplacez par les vôtres) ======
+const BANQUE = [
+  { q: 'Quelle est la fonction principale du casque de chantier ?', choix: ['Protéger le crâne contre les chocs', 'Protéger les yeux des projections', 'Protéger les mains', 'Réduire le bruit'], bonne: 0 },
+  { q: 'Quelle norme européenne concerne les casques de chantier ?', choix: ['EN 166', 'EN 397', 'EN 149', 'EN 352'], bonne: 1 },
+  { q: 'Quels éléments permettent d assurer le bon maintien du casque ?', choix: ['La jugulaire', 'Le tour de tête réglable', 'Les lunettes de protection', 'Le serre-nuque'], bonnes: [0, 1, 3] },
+  { q: 'Quels éléments doivent être vérifiés avant l utilisation d un casque ?', choix: ['L absence de fissures', 'L absence de marques d impact', 'La date limite d utilisation', 'Sa couleur'], bonnes: [0, 1, 2] },
+  { q: 'Comment doit-on nettoyer un casque de chantier ?', choix: ['Avec un détergent doux sans solvant', 'Avec de l essence si ça marche', 'Avec un produit abrasif', 'Avec un solvant industriel si il y a une tâche qui ne part pas'], bonne: 0 },
+  { q: 'Quelle norme définit les spécifications générales des lunettes de sécurité ?', choix: ['EN 397', 'EN 166', 'EN 20345', 'EN 388'], bonne: 1 },
+  { q: 'Quel matériau est principalement utilisé pour fabriquer les oculaires des lunettes de sécurité ?', choix: ['Le verre ordinaire', 'Le polycarbonate', 'Le PVC souple', 'Le caoutchouc'], bonne: 1 },
+  { q: 'Quels traitements peuvent améliorer les performances des lunettes de sécurité ?', choix: ['Antibuée', 'Antirayures', 'Antibactérien', 'Antireflet'], bonnes: [0, 1, 3] },
+  { q: 'Quel est l intérêt d un pont de nez orientable et de branches réglables ?', choix: ['Améliorer l ajustement au visage', 'Augmenter la résistance aux produits chimiques', 'Améliorer le confort', 'Réduire les nuisances sonores'], bonnes: [0, 2] },
+  { q: 'Comment entretenir correctement les lunettes de sécurité ?', choix: ['Les nettoyer quotidiennement', 'Les nettoyer avec de l eau pure ou légèrement savonneuse', 'Les frotter avec un abrasif', 'Les ranger dans un étui rigide'], bonnes: [0, 1, 3] },
+  { q: 'Quelle norme concerne les risques mécaniques pour les gants ?', choix: ['EN 166', 'EN 388', 'EN 397', 'EN 352'], bonne: 1 },
+  { q: 'Quelle norme concerne les risques chimiques pour les gants ?', choix: ['EN 374', 'EN 149', 'EN 20345', 'EN 397'], bonne: 0 },
+  { q: 'Quels critères doivent être pris en compte pour choisir des gants de protection ?', choix: ['La nature du risque', 'La durée d utilisation', 'Le confort et la dextérité', 'La couleur du gant uniquement'], bonnes: [0, 1, 2] },
+  { q: 'Quels risques peuvent nécessiter le port de gants de protection ?', choix: ['Les risques mécaniques', 'Les risques chimiques', 'Les risques thermiques', 'Les nuisances sonores'], bonnes: [0, 1, 2] },
+  { q: 'Quelles précautions faut-il prendre avec les gants étanches réutilisables ?', choix: ['Les laver à l eau claire', 'Laisser sécher l intérieur avant réutilisation', 'Vérifier leur état', 'Les ranger encore humides'], bonnes: [0, 1, 2] },
+  { q: 'Quel est le rôle d un point d ancrage dans un système antichute ?', choix: ['Relier le système antichute à une structure résistante', 'Remplacer le harnais', 'Constituer un point de fixation sécurisé', 'Remplacer la longe'], bonnes: [0, 2] },
+  { q: 'Où doit être situé de préférence un point d ancrage ?', choix: ['Sous les pieds de l utilisateur', 'Au-dessus de l utilisateur', 'Au niveau des genoux', 'Sa position n a aucune importance'], bonne: 1 },
+  { q: 'Quelle résistance minimale le guide indique-t-il pour un point d ancrage ?', choix: ['100 daN', '500 daN', '1 000 daN', '10 000 daN'], bonne: 2 },
+  { q: 'Quelles sont les principales fonctions d un harnais ?', choix: ['Protection contre les chutes', 'Maintien au poste de travail', 'Travail en suspension', 'Protection contre le bruit'], bonnes: [0, 1, 2] },
+  { q: 'Quelles précautions concernent l utilisation d un harnais ?', choix: ['Vérifier son état avant chaque utilisation', 'Former l utilisateur à son utilisation', 'Effectuer une vérification générale annuelle', 'Serrer très fort le harnais'], bonnes: [0, 1, 2] },
+  { q: 'À quel moment un vêtement professionnel devient-il un EPI ?', choix: ['Lorsqu il porte le logo de l entreprise', 'Lorsqu il protège contre un risque identifié', 'Lorsqu il est porté sur un chantier', 'Lorsqu il est de couleur vive'], bonne: 1 },
+  { q: 'Quelle norme concerne les vêtements de signalisation à haute visibilité ?', choix: ['EN 397', 'EN 471', 'EN 166', 'EN 149'], bonne: 1 },
+  { q: 'Quelles propriétés peuvent présenter les tissus techniques utilisés pour les vêtements de protection ?', choix: ['Déperlants', 'Respirants', 'Antibactériens', 'Conducteurs électriques'], bonnes: [0, 1, 2] },
+  { q: 'Pourquoi les vêtements de travail ne doivent-ils pas être trop amples ?', choix: ['Pour éviter les risques d accrochage', 'Pour éviter qu ils soient happés par une machine', 'Pour améliorer la visibilité', 'Pour faciliter les mouvements de manière systématique'], bonnes: [0, 1] },
+  { q: 'Quels critères doivent être pris en compte pour choisir un vêtement de travail ?', choix: ['Le confort', 'La résistance à l usure et à la déchirure', 'L adaptation aux conditions climatiques', 'L esthétique avant tout afin de se sentir bien au travail'], bonnes: [0, 1, 2] },
+  { q: 'Quels éléments déterminent le choix d un appareil de protection respiratoire ?', choix: ['La nature des polluants', 'Le type de chantier', 'La durée d intervention', 'La méthode d application'], bonnes: [0, 1, 2, 3] },
+  { q: 'Quelle est la fonction d un masque filtrant ?', choix: ['Alimenter l utilisateur en air neuf', 'Purifier l air ambiant par filtration', 'Augmenter la concentration en oxygène', 'Empêcher les projections sur les yeux'], bonne: 1 },
+  { q: 'Dans quelles situations les appareils respiratoires isolants sont-ils indispensables ?', choix: ['Lorsque la concentration en oxygène est inférieure à 19 %', 'Lorsque les concentrations en polluants sont très élevées ou inconnues', 'Lorsque les gaz sont inodores et dangereux', 'Pour toutes les interventions de courte durée'], bonnes: [0, 1, 2] },
+  { q: 'À quelle durée d intervention les masques à usage unique sont-ils adaptés selon le guide ?', choix: ['Moins d une heure', 'Entre deux et quatre heures', 'Une journée complète', 'Plusieurs jours consécutifs'], bonne: 0 },
+  { q: 'Quelle norme concerne les demi-masques filtrants jetables contre les poussières ?', choix: ['EN 136', 'EN 149', 'EN 140', 'EN 397'], bonne: 1 },
+  { q: 'Quelles précautions doivent être prises lors de l utilisation d un appareil de protection respiratoire ?', choix: ['Vérifier son ajustement au visage', 'S assurer de son étanchéité', 'Former les utilisateurs', 'Utiliser toujours le même filtre pour tous les gaz et vapeurs si on a pu contaster son efficacité lors d une précédente utilisation'], bonnes: [0, 1, 2] },
+  { q: 'Quelle norme concerne les chaussures de sécurité à usage professionnel ?', choix: ['EN 166', 'EN ISO 20345', 'EN 352', 'EN 149'], bonne: 1 },
+  { q: 'Quels éléments contribuent directement à la protection du pied dans une chaussure de sécurité ?', choix: ['L embout de protection', 'La semelle antiperforation', 'La doublure intérieure', 'Le prix payé pour la chaussure'], bonnes: [0, 1] },
+  { q: 'Quel est l intérêt du caoutchouc utilisé dans les semelles extérieures ?', choix: ['Résister à l abrasion', 'Résister à la chaleur', 'Améliorer l adhérence', 'Augmenter la respirabilité du cuir'], bonnes: [0, 1, 2] },
+  { q: 'Quelles précautions permettent de prolonger la durée de vie des chaussures de sécurité ?', choix: ['Les aérer dans un endroit sec après le travail', 'Les nettoyer et retirer la boue', 'Graisser régulièrement le cuir', 'Les humidifier avant de les ranger'], bonnes: [0, 1, 2] },
+  { q: 'À partir de quel niveau sonore le port d une protection auditive est-il vivement conseillé selon le guide ?', choix: ['60 dB(A)', '70 dB(A)', '80 dB(A)', '100 dB(A)'], bonne: 2 },
+  { q: 'Quelles sont les deux grandes catégories de protections auditives ?', choix: ['Les bouchons d oreilles', 'Les coquilles antibruit', 'Les implants auditifs', 'Les casques recouvrants les oreilles'], bonnes: [0, 1] },
+  { q: 'À quoi correspond l indice SNR sur une protection auditive ?', choix: ['À la résistance aux chocs', 'À l indice moyen d affaiblissement du bruit', 'À la réduction du bruit sur toutes les fréquences en moyenne', 'À la durée de vie du protecteur'], bonnes: [1, 2] },
+  { q: 'À quoi correspondent les indices H, M et L des protections auditives ?', choix: ['H : réduction des hautes fréquences', 'M : réduction des moyennes fréquences', 'L : réduction des basses fréquences', 'H : réduction des basses fréquences'], bonnes: [0, 1, 2] },
+  { q: 'Quelles caractéristiques doit présenter une bonne protection auditive ?', choix: ['Être bien ajustée', 'Être efficace dans l atténuation du bruit', 'Être confortable et facile à utiliser', 'Être compatible avec les autres EPI'], bonnes: [0, 1, 2, 3] },
+];
+// ======================================================
+
+// --- Tirage aléatoire (mélange de Fisher-Yates) ---
+function tirerQuestions(banque, n) {
+  const copie = banque.slice();
+  for (let i = copie.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copie[i], copie[j]] = [copie[j], copie[i]];
+  }
+  return copie.slice(0, Math.min(n, copie.length));
+}
+
+// --- État ---
+let questions = [], index = 0, score = 0, reponsesEleve = [], verrouille = false;
+
+const $ = (id) => document.getElementById(id);
+
+function afficher(id) {
+  ['ecran-accueil', 'ecran-quiz', 'ecran-fin'].forEach(e => $(e).classList.add('cache'));
+  $(id).classList.remove('cache');
+}
+
+// --- Démarrage ---
+$('titre-qcm').textContent = CONFIG.titre;
+$('sous-titre').textContent =
+  'Un tirage de ' + Math.min(CONFIG.NB_QUESTIONS, BANQUE.length) +
+  ' questions parmi ' + BANQUE.length + ' vous sera proposé. Chaque partie est différente !';
+
+$('btn-demarrer').addEventListener('click', () => {
+  const nom = $('champ-nom').value.trim();
+  if (!nom) { $('champ-nom').focus(); $('champ-nom').style.borderColor = '#dc2626'; return; }
+  $('champ-nom').style.borderColor = '#cbd5e1';
+  questions = tirerQuestions(BANQUE, CONFIG.NB_QUESTIONS);
+  questions.forEach(q => {
+    // on mémélange aussi l'ordre des choix
+    const bonnesIdx = q.bonnes || [q.bonne]; // choix unique : une seule bonne réponse
+    q.multiple = !!q.bonnes;
+    const pairs = q.choix.map((c, i) => ({ c, ok: bonnesIdx.includes(i) }));
+    for (let i = pairs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pairs[i], pairs[j]] = [pairs[j], pairs[i]];
+    }
+    q.choixMelanges = pairs;
+  });
+  index = 0; score = 0; reponsesEleve = [];
+  afficher('ecran-quiz');
+  montrerQuestion();
+});
+
+// --- Affichage d'une question ---
+let selection = new Set(); // réponses sélectionnées (index des choix)
+
+function montrerQuestion() {
+  verrouille = false;
+  selection = new Set();
+  const q = questions[index];
+  $('progression').textContent = 'Question ' + (index + 1) + ' sur ' + questions.length;
+  $('barre-progression').style.width = (index / questions.length * 100) + '%';
+  $('texte-question').textContent = q.q;
+  $('verdict').classList.add('cache');
+  const ancienneConsigne = document.querySelector('.consigne-multi');
+  if (ancienneConsigne) ancienneConsigne.remove();
+  const zone = $('zone-choix');
+  zone.innerHTML = '';
+
+  if (q.multiple) {
+    const consigne = document.createElement('p');
+    consigne.className = 'consigne-multi';
+    consigne.textContent = 'Sélectionnez toutes les bonnes réponses (' + q.choixMelanges.filter(p => p.ok).length + '), puis validez.';
+    $('texte-question').after(consigne);
+  }
+  q.choixMelanges.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.textContent = p.c;
+    b.addEventListener('click', () => {
+      if (verrouille) return;
+      if (q.multiple) {
+        if (selection.has(i)) { selection.delete(i); b.classList.remove('selectionnee'); }
+        else { selection.add(i); b.classList.add('selectionnee'); }
+      } else {
+        // choix unique : on remplace la sélection
+        selection = new Set([i]);
+        Array.from(zone.children).forEach((x, k) => {
+          if (x.id !== 'btn-valider') x.classList.toggle('selectionnee', k === i);
+        });
+      }
+    });
+    zone.appendChild(b);
+  });
+  const valider = document.createElement('button');
+  valider.id = 'btn-valider';
+  valider.textContent = 'Valider ma réponse';
+  valider.addEventListener('click', () => validerReponse());
+  zone.appendChild(valider);
+}
+
+// --- Validation de la réponse ---
+function validerReponse() {
+  if (verrouille || selection.size === 0) return;
+  verrouille = true;
+  const q = questions[index];
+  const nbBonnes = q.choixMelanges.filter(p => p.ok).length;
+  const correct = q.multiple
+    ? selection.size === nbBonnes && Array.from(selection).every(i => q.choixMelanges[i].ok)
+    : q.choixMelanges[Array.from(selection)[0]].ok;
+  if (correct) score++;
+  reponsesEleve.push((correct ? '✓' : '✗') + ' ' + q.q);
+  const boutons = Array.from($('zone-choix').children).filter(b => b.id !== 'btn-valider');
+  boutons.forEach((b, k) => {
+    b.disabled = true;
+    if (q.choixMelanges[k].ok) b.classList.add('bonne');
+    else if (selection.has(k)) b.classList.add('mauvaise');
+  });
+  const v = $('verdict');
+  v.textContent = correct ? 'Bonne réponse !' : 'Réponse incorrecte.';
+  if (!correct && q.multiple) v.textContent += ' (il fallait toutes les bonnes réponses)';
+  v.className = 'verdict ' + (correct ? 'ok' : 'ko');
+  v.classList.remove('cache');
+  $('btn-valider').disabled = true;
+  setTimeout(() => {
+    index++;
+    if (index < questions.length) montrerQuestion();
+    else terminer();
+  }, 2000);
+}
+
+// --- Fin ---
+function terminer() {
+  $('barre-progression').style.width = '100%';
+  $('score-final').textContent = score + ' / ' + questions.length;
+  const pct = score / questions.length;
+  $('message-final').textContent =
+    pct === 1 ? 'Parfait, un sans-faute !' :
+    pct >= .7 ? 'Très bien, continuez comme ça.' :
+    pct >= .5 ? 'C’est un début, révisez encore un peu.' :
+                'Il faut réviser ce chapitre.';
+  afficher('ecran-fin');
+  envoyerResultats();
+}
+
+// --- Envoi vers Google Sheets ---
+async function envoyerResultats() {
+  const statut = $('statut-envoi');
+  if (!CONFIG.URL_SCRIPT) {
+    statut.textContent = '(Envoi non configuré : renseignez CONFIG.URL_SCRIPT pour enregistrer les résultats.)';
+    statut.className = 'envoi';
+    return;
+  }
+  statut.textContent = 'Enregistrement du score…';
+  statut.className = 'envoi';
+  try {
+    const body = JSON.stringify({
+      nom: $('champ-nom').value.trim(),
+      score: score,
+      total: questions.length,
+      detail: reponsesEleve.join(' | '),
+    });
+    await fetch(CONFIG.URL_SCRIPT, {
+      method: 'POST',
+      // "no-cors" : l'Apps Script renvoie une réponse opaque mais reçoit bien les données
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain' },
+      body: body,
+    });
+    statut.textContent = '✔ Score enregistré. Merci !';
+  } catch (err) {
+    statut.textContent = '⚠ Impossible d’enregistrer le score. Prévenez votre formateur.';
+    statut.className = 'envoi err';
+  }
+}
+</script>
+</body>
+</html>
